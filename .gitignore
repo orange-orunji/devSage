@@ -1,4 +1,4 @@
-# Python
+﻿# Python
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -53,3 +53,4 @@ docs/resume/
 # Vue 前端
 frontend/node_modules/
 frontend/dist/
+course/ecs-demo/*.zip
