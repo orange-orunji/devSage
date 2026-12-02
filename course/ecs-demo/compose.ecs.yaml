@@ -1,0 +1,91 @@
+name: opsdesk-ecs
+
+services:
+  api:
+    build:
+      context: ./src
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8001:8000"
+    environment:
+      ENV: production
+      JWT_SECRET: ${JWT_SECRET:?请先生成服务器 .env}
+      SILICON_API_KEY: ${SILICON_API_KEY:?请在 .env 填写对话模型密钥}
+      SILICON_BASE_URL: ${SILICON_BASE_URL:?请填写对话模型服务地址}
+      SILICON_MODEL: ${SILICON_MODEL:?请填写对话模型名称}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:?请在 .env 填写向量模型密钥}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:?请填写向量模型服务地址}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:?请填写向量模型名称}
+      BOCHA_API_KEY: ${BOCHA_API_KEY:-}
+      SMTP_HOST: ${SMTP_HOST:-smtp.qq.com}
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?请先生成服务器 .env}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_VHOST: /rag
+      RABBITMQ_USER: opsdesk
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?请先生成服务器 .env}
+      UPLOAD_DIR: /app/app/data/uploads
+      HF_HUB_OFFLINE: "1"
+      TOKENIZERS_PARALLELISM: "false"
+      OMP_NUM_THREADS: "2"
+    volumes:
+      - app_data:/app/app/data
+      - type: bind
+        source: ./models/bge-reranker-base
+        target: /app/models/bge-reranker-base
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5).close()"]
+      start_period: 90s
+      interval: 15s
+      timeout: 8s
+      retries: 6
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?请先生成服务器 .env}
+    command: ["sh", "-ec", "exec redis-server --appendonly yes --requirepass \"$$REDISCLI_AUTH\""]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  rabbitmq:
+    image: rabbitmq:3-alpine
+    hostname: opsdesk-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_VHOST: /rag
+      RABBITMQ_DEFAULT_USER: opsdesk
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?请先生成服务器 .env}
+    volumes:
+      - rabbit_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q check_running && rabbitmq-diagnostics -q check_port_connectivity"]
+      start_period: 30s
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+volumes:
+  app_data:
+  redis_data:
+  rabbit_data:
