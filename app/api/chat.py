@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Request
 from langchain_core.messages import HumanMessage, AIMessage
 from langgraph.types import  Command
 
-from app.agent.agent import get_agent, get_checkpointer
+from app.agent.agent import get_agent, get_checkpointer, get_project_guide_intent
 from app.api.auth import current_user_ctx
 from app.api.revocation_demo import is_demo_session, stream_demo_chat
 from app.schemas.chat import ChatRequest, RenameRequest, HistoryResponse, SessionListResponse, SessionActionResponse ,ResumeRequest
@@ -105,7 +105,6 @@ def _generate_session_title(question: str) -> str:
 @limiter.limit("10/minute")
 async def stream_chat(request: Request, body: ChatRequest, current_user: dict = Depends(get_current_user)):
     user_id = str(current_user["user_id"])
-    t_start = time.time()
     if is_demo_session(body.session_id):
         return await stream_demo_chat(
             question=body.question,
@@ -115,36 +114,14 @@ async def stream_chat(request: Request, body: ChatRequest, current_user: dict = 
             llm=llm,
             history_factory=get_file_chat_history,
         )
-    if redis and not _is_action_request(body.question) and not _is_memory_request(body.question):
-        # 1. 语义相似度缓存
-        cached_answer = semantic_cache.lookup(body.question, user_id)
-        if cached_answer:
-            async def cache_stream():
-                yield f"data: {_sse_encode(cached_answer)}\n\n"
-                yield "data: [DONE]\n\n"
-            logger.info("缓存命中 | type=semantic | user=%s | 耗时=%.2fs", user_id, time.time() - t_start)
-            return StreamingResponse(cache_stream(), 200, media_type="text/event-stream")
-
-        # 2. MD5 精确匹配缓存（兜底）
-        question_hash = hashlib.md5(body.question.encode()).hexdigest()
-        user_key = f"{s.REDIS_USER_PREFIX}:{user_id}:{question_hash}"
-        redis_chat_history = redis.get(user_key)
-        if redis_chat_history:
-            async def cache_stream():
-                yield f"data: {_sse_encode(redis_chat_history)}\n\n"
-                yield "data: [DONE]\n\n"
-            logger.info("缓存命中 | type=md5 | user=%s | 耗时=%.2fs", user_id, time.time() - t_start)
-            return StreamingResponse(cache_stream(), 200, media_type="text/event-stream")
-
     async def event_stream():
         t_start = time.time()
         all_request = ""
         frame_count = 0          # 输出的文本帧数（近似 token 数）
         tool_times: dict[str, float] = {}  # 工具名 → 开始时间，用于统计耗时
-        blocked = False
-        chat_history = get_file_chat_history(user_id=user_id, session_id=body.session_id)
-        user_dir = os.path.join(s.CHAT_HISTORY_STORAGY_PATH, user_id)
-        is_first_message = len(chat_history.messages) == 0   # 首条消息 → 触发自动标题
+        guide_intent = ""
+        chat_history = None
+        is_first_message = False
         logger.info("收到提问 | user=%s | session=%s | 问题=%s", user_id, body.session_id, body.question[:50])
         try:
             # chain = get_rag_chain(user_id)
@@ -160,8 +137,26 @@ async def stream_chat(request: Request, body: ChatRequest, current_user: dict = 
                 logger.info("会话存在待处理中断，新消息已拦截 | user=%s | session=%s",
                             user_id, body.session_id)
                 yield f"data: {_sse_encode('[待处理审批] 当前会话有待确认的操作，请先完成审批后再继续对话')}\n\n"
-                blocked = True
                 return  # 不进图；finally 仍会执行
+
+            guide_intent = get_project_guide_intent(body.question, snap0.values.get("guide_intent", ""))
+            memory_request = _is_memory_request(body.question)
+            if redis and not (guide_intent or memory_request or _is_action_request(body.question)):
+                cache_type = "semantic"
+                cached_answer = semantic_cache.lookup(body.question, user_id)
+                if not cached_answer:
+                    cache_type = "md5"
+                    question_hash = hashlib.md5(body.question.encode()).hexdigest()
+                    user_key = f"{s.REDIS_USER_PREFIX}:{user_id}:{question_hash}"
+                    cached_answer = redis.get(user_key)
+                if cached_answer:
+                    logger.info("缓存命中 | type=%s | user=%s | 耗时=%.2fs",
+                                cache_type, user_id, time.time() - t_start)
+                    yield f"data: {_sse_encode(cached_answer)}\n\n"
+                    return
+
+            chat_history = get_file_chat_history(user_id=user_id, session_id=body.session_id)
+            is_first_message = len(chat_history.messages) == 0
 
             # 流式生成
             async for event in chain.astream_events(
@@ -207,7 +202,7 @@ async def stream_chat(request: Request, body: ChatRequest, current_user: dict = 
                     if isinstance(raw, list):
                         raw = "".join(p.get("text", "") for p in raw if isinstance(p, dict))
                     raw = str(raw)
-                    if "[REPORT_FILE]" in raw:
+                    if tool_name == "generate_report" and "[REPORT_FILE]" in raw:
                         filename = raw.split("[REPORT_FILE]")[1].split("\n")[0].strip()
                         ok = bool(filename) and all(c.isalnum() or c in "._-" for c in filename) \
                             and filename.endswith((".md", ".docx", ".txt"))
@@ -234,20 +229,19 @@ async def stream_chat(request: Request, body: ChatRequest, current_user: dict = 
             else:
                 yield f"data: {_sse_encode('【系统错误】' + str(e))}\n\n"
         finally:
-            if all_request and redis and not tool_times and not _is_memory_request(body.question): # not tool_times 表示没有调用工具，才进行缓存
+            if all_request and redis and not (guide_intent or tool_times or _is_memory_request(body.question)):
                 question_hash = hashlib.md5(body.question.encode()).hexdigest()
                 user_key = f"{s.REDIS_USER_PREFIX}:{user_id}:{question_hash}"
                 redis.setex(name=user_key, value=all_request, time=s.REDIS_EXPIRE)
                 semantic_cache.store(body.question, user_id, all_request)
-            if not blocked:
-                history = chat_history
-                history.add_message(HumanMessage(content=body.question))
-                history.add_message(AIMessage(content=all_request))
-            # ★ 首条消息 → 自动生成会话标题（LLM 概述；失败回退首句截断）
-            if not blocked and is_first_message:
-                title = await asyncio.to_thread(_generate_session_title, body.question)
-                _save_title(user_dir, body.session_id, title)
-                logger.info("会话标题已生成 | session=%s | title=%s", body.session_id, title)
+            if chat_history is not None:
+                chat_history.add_message(HumanMessage(content=body.question))
+                chat_history.add_message(AIMessage(content=all_request))
+                if is_first_message:
+                    user_dir = os.path.join(s.CHAT_HISTORY_STORAGY_PATH, user_id)
+                    title = await asyncio.to_thread(_generate_session_title, body.question)
+                    _save_title(user_dir, body.session_id, title)
+                    logger.info("会话标题已生成 | session=%s | title=%s", body.session_id, title)
             logger.info("对话完成 | user=%s | 耗时=%.2fs | 输出帧=%d | 回复长度=%d | 工具调用=%d",
                         user_id, time.time() - t_start, frame_count, len(all_request), len(tool_times))
             yield "data: [DONE]\n\n"

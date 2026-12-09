@@ -6,7 +6,7 @@ import { useSessions } from '../composables/useSessions'
 const props = defineProps({
     open: { type: Boolean, default: false },
 })
-const emit = defineEmits(['close', 'open-settings', 'open-documents'])
+const emit = defineEmits(['close', 'open-settings', 'open-documents', 'open-training'])
 
 const { logout, shownName, avatarUrl, bio, role } = useAuth()
 const {
@@ -169,6 +169,7 @@ async function onDelete(sessionId) {
         </div>
 
         <div class="upload-area">
+            <button class="btn-kb-manage" @click="emit('open-training')">工单教学</button>
             <button class="btn-kb-manage" @click="emit('open-documents')" title="查看文档清单、切片数与删除">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>

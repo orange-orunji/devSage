@@ -18,6 +18,7 @@ from app.api.document import router as document_router
 from app.api.auth import router as auth_router
 from app.api.revocation_demo import router as revocation_demo_router
 from app.api.kb import router as kb_router
+from app.api.ticket_training import router as ticket_training_router
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.services import vector_store
@@ -139,6 +140,7 @@ app.include_router(chat_router, prefix="/api/chat", tags=["对话接口"])
 app.include_router(document_router, prefix="/api/document", tags=["上传文件接口"])
 app.include_router(auth_router, prefix="/api/auth", tags=["用户登录注册相关接口"])
 app.include_router(kb_router, prefix="/api/kb", tags=["知识库管理接口"])
+app.include_router(ticket_training_router, prefix="/api/ticket-training", tags=["工单教学"])
 app.include_router(revocation_demo_router)
 
 

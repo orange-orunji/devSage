@@ -34,6 +34,11 @@ class settings(BaseSettings):
     SILICON_BASE_URL: str = "https://api.deepseek.com"
     SILICON_MODEL: str = "deepseek-flash"
 
+    TICKET_TRAINING_DB: str = str(BASE_DIR / "app/data/storage/ticket_training.sqlite3")
+    TICKET_VISION_MODEL: str = ""
+    TICKET_VISION_BASE_URL: str = ""
+    TICKET_VISION_API_KEY: str = ""
+
     # —— 联网搜索（博查 Bocha，二期 web_search 用）——
     BOCHA_API_KEY: str = ""
 
